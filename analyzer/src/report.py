@@ -192,6 +192,15 @@ def _esc(x):
     return html.escape(str(x)) if x is not None else ""
 
 
+def _has_geo(sessions):
+    return any(s.get("country_code") or s.get("asn_org") for s in sessions)
+
+
+def _origin(s):
+    """ "DE · Hetzner Online GmbH" for a session, or "" without GeoIP data."""
+    return " · ".join(p for p in (s.get("country_code"), s.get("asn_org")) if p)
+
+
 def _stat(n, label):
     return f'<div class="stat"><div class="n">{_esc(n)}</div><div class="l">{_esc(label)}</div></div>'
 
@@ -217,12 +226,32 @@ def _timeline_html(sessions):
     ticks = []
     for s in sessions:
         color = _sev_color(s["severity"])
-        title = f'{s["start"] or "unknown time"} · {s["category"]} · {s["src_ip"]} · session {s["session_id"]}'
+        where = f' ({_origin(s)})' if _origin(s) else ""
+        title = f'{s["start"] or "unknown time"} · {s["category"]} · {s["src_ip"]}{where} · session {s["session_id"]}'
         ticks.append(f'<div class="tick" style="background:{color};" title="{_esc(title)}"></div>')
     return "\n".join(ticks)
 
 
-def _clusters_html(clusters):
+def _countries_html(sessions):
+    """Bar breakdown of sessions by source country (only with --geoip)."""
+    counts = Counter((s["country_code"], s.get("country", s["country_code"])) for s in sessions if s.get("country_code"))
+    total = sum(counts.values()) or 1
+    rows = []
+    for (code, name), count in counts.most_common(10):
+        pct = round(100 * count / total)
+        rows.append(f"""
+        <div class="bar-row">
+          <div class="bar-label">{_esc(name)} ({_esc(code)})</div>
+          <div class="bar-track"><div class="bar-fill" style="width:{pct}%;background:var(--text-muted);"></div></div>
+          <div class="bar-count">{count}</div>
+        </div>""")
+    unknown = sum(1 for s in sessions if not s.get("country_code"))
+    if unknown:
+        rows.append(f'<p style="color:var(--text-muted);font-family:var(--mono);font-size:12px;">{unknown} session(s) with no country (private address or not in the database).</p>')
+    return "\n".join(rows)
+
+
+def _clusters_html(clusters, sessions=()):
     if not clusters:
         return '<p style="color:var(--text-muted);font-family:var(--mono);font-size:13px;">Not enough command activity to correlate campaigns from this log.</p>'
     cards = []
@@ -230,13 +259,16 @@ def _clusters_html(clusters):
         terms = "".join(f'<span class="chip">{_esc(t)}</span>' for t in c["signature_terms"])
         ip_preview = ", ".join(_esc(ip) for ip in c["src_ips"][:5])
         more = f' +{c["src_ip_count"] - 5} more' if c["src_ip_count"] > 5 else ""
+        members = set(c["session_ids"])
+        codes = Counter(s["country_code"] for s in sessions if s["session_id"] in members and s.get("country_code"))
+        from_where = f' · from {", ".join(_esc(k) for k, _ in codes.most_common(5))}' if codes else ""
         cards.append(f"""
         <div class="case-file">
           <span class="id">CASE #{c['cluster_id']+1:02d}</span>
           <div class="stamp">{c['size']} sessions correlated</div>
           <div class="cat">{_esc(c['dominant_category'])}</div>
           <div class="terms">{terms}</div>
-          <div class="footline">{c['src_ip_count']} source IP(s): {ip_preview}{more}</div>
+          <div class="footline">{c['src_ip_count']} source IP(s): {ip_preview}{more}{from_where}</div>
         </div>""")
     return f'<div class="cluster-grid">{"".join(cards)}</div>'
 
@@ -251,7 +283,7 @@ def _anomalies_html(sessions):
         rows.append(f"""
         <tr>
           <td>{_esc(s['session_id'])}</td>
-          <td>{_esc(s['src_ip'])}</td>
+          <td>{_esc(s['src_ip'])}{_origin_suffix(s)}</td>
           <td><span class="pill" style="background:{color}22;color:{color};">{_esc(s['category'])}</span></td>
           <td>{s['duration']:.1f}s</td>
           <td>{s['num_commands']}</td>
@@ -264,8 +296,17 @@ def _anomalies_html(sessions):
     </table>"""
 
 
+def _origin_suffix(s):
+    o = _origin(s)
+    return f'<br><span style="color:var(--text-muted);font-size:12px;">{_esc(o)}</span>' if o else ""
+
+
 def _top_ips_html(sessions, limit=10):
     by_ip = Counter(s["src_ip"] for s in sessions if s["src_ip"])
+    geo = _has_geo(sessions)
+    first = {}
+    for s in sessions:
+        first.setdefault(s["src_ip"], s)
     rows = []
     for ip, count in by_ip.most_common(limit):
         cats = Counter(s["category"] for s in sessions if s["src_ip"] == ip)
@@ -274,12 +315,14 @@ def _top_ips_html(sessions, limit=10):
         rows.append(f"""
         <tr>
           <td>{_esc(ip)}</td>
+          {f"<td>{_esc(_origin(first[ip]))}</td>" if geo else ""}
           <td>{count}</td>
           <td><span class="pill" style="background:{color}22;color:{color};">{_esc(top_cat)}</span></td>
         </tr>""")
+    origin_th = "<th>Origin</th>" if geo else ""
     return f"""
     <table>
-      <thead><tr><th>Source IP</th><th>Sessions</th><th>Dominant behavior</th></tr></thead>
+      <thead><tr><th>Source IP</th>{origin_th}<th>Sessions</th><th>Dominant behavior</th></tr></thead>
       <tbody>{"".join(rows)}</tbody>
     </table>"""
 
@@ -292,6 +335,15 @@ def generate_html_report(sessions, clusters, log_path):
     anomalies = sum(1 for s in sessions if s["is_anomaly"])
     top_category = Counter(s["category"] for s in sessions).most_common(1)
     top_category = top_category[0][0] if top_category else "n/a"
+    geo = _has_geo(sessions)
+    countries = len(set(s["country_code"] for s in sessions if s.get("country_code")))
+    countries_stat = _stat(countries, "Countries") if geo else ""
+    countries_section = f"""
+  <section>
+    <h2>Top Source Countries</h2>
+    {_countries_html(sessions)}
+  </section>
+""" if geo else ""
 
     html_doc = f"""<!doctype html>
 <html lang="en">
@@ -320,6 +372,7 @@ def generate_html_report(sessions, clusters, log_path):
     {_stat(successful_logins, "Successful Logins")}
     {_stat(anomalies, "Anomalies Flagged")}
     {_stat(top_category, "Top Category")}
+    {countries_stat}
   </div>
 
   <section>
@@ -334,7 +387,7 @@ def generate_html_report(sessions, clusters, log_path):
 
   <section>
     <h2>Correlated Campaigns (behavioral clustering)</h2>
-    {_clusters_html(clusters)}
+    {_clusters_html(clusters, sessions)}
   </section>
 
   <section>
@@ -346,7 +399,7 @@ def generate_html_report(sessions, clusters, log_path):
     <h2>Top Source IPs</h2>
     {_top_ips_html(sessions)}
   </section>
-
+{countries_section}
   <footer>
     Generated locally by honeypot-intel-analyst. No cloud services, external APIs, or telemetry involved &mdash;
     this file is self-contained and safe to open offline.

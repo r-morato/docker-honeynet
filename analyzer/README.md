@@ -65,6 +65,19 @@ The message carries both `text` (Slack, Mattermost, most receivers) and `content
 
 The commands in the message were typed by an attacker. They are flattened to one line, truncated and kept inside code formatting, but treat them as untrusted wherever they land.
 
+## Where attacks come from (GeoIP)
+
+Point it at MaxMind's free GeoLite2 databases and every public source IP gets a country, and optionally the network it came from (which usually names the hosting provider a bot runs on):
+
+```bash
+python analyze.py --log /path/to/cowrie.json --out output/report.html \
+    --geoip GeoLite2-Country.mmdb --geoip-asn GeoLite2-ASN.mmdb
+```
+
+The report then gains a *Countries* count, a *Top Source Countries* breakdown, an *Origin* column (`DE · Hetzner Online GmbH`) next to source IPs, and the countries each campaign came from. Webhook alerts carry the same, in the message and in the JSON payload.
+
+It's still fully offline: lookups are against files on your disk. The databases are free but need a MaxMind account to download (sign up, then grab *GeoLite2 Country* and *GeoLite2 ASN* in `.mmdb` format; the City database works in place of Country and adds the city). Their licence doesn't allow redistributing them, so `*.mmdb` is gitignored. Private and reserved addresses are never looked up. Both flags are optional and independent; without them, nothing changes.
+
 ## How it works
 
 ```
@@ -93,10 +106,13 @@ analyzer/
 │   ├── parser.py                    # Cowrie JSONL → session records
 │   ├── classifier.py                # tagging, clustering, anomaly detection
 │   ├── report.py                    # static HTML report generation
-│   └── alerts.py                    # optional webhook alerts for new high-severity sessions
+│   ├── alerts.py                    # optional webhook alerts for new high-severity sessions
+│   └── geoip.py                     # optional offline GeoLite2 country / ASN lookups
 ├── tests/
 │   ├── test_parser.py               # python -m unittest discover tests
-│   └── test_alerts.py
+│   ├── test_alerts.py
+│   ├── test_geoip.py
+│   └── fixtures/                    # tiny made-up .mmdb files for the GeoIP tests
 ├── scripts/
 │   └── generate_sample_data.py      # synthetic Cowrie log generator
 ├── sample_data/
@@ -112,7 +128,6 @@ Honestly, rules alone get you most of the way there. But they can only catch wha
 ## Ideas I haven't gotten to
 
 - Pipe sessions through a local LLM (Ollama or similar) to write actual incident narratives instead of my template sentences
-- Geo-tag the source IPs using an offline GeoLite2 database
 - Export flagged sessions in a STIX/MISP format so they're usable elsewhere
 - A live-tail mode instead of run-once
 

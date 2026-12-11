@@ -73,7 +73,9 @@ def _session_line(s):
     if s.get("is_anomaly") and s.get("severity", 0) < 4:
         reason += ", anomalous"
     cmds = _clip("; ".join(s.get("commands", [])[:5])) or "(no commands)"
-    return f"[sev {s.get('severity', '?')}] {reason} from `{_clip(s.get('src_ip') or 'unknown', 45)}`: `{cmds}`"
+    origin = ", ".join(_clip(p, 40) for p in (s.get("country_code"), s.get("asn_org")) if p)
+    where = f" ({origin})" if origin else ""
+    return f"[sev {s.get('severity', '?')}] {reason} from `{_clip(s.get('src_ip') or 'unknown', 45)}`{where}: `{cmds}`"
 
 
 def build_payload(alerts, log_path=None):
@@ -97,6 +99,7 @@ def build_payload(alerts, log_path=None):
                 "severity": s.get("severity"),
                 "is_anomaly": bool(s.get("is_anomaly")),
                 "commands": [_clip(c, 500) for c in s.get("commands", [])[:20]],
+                **{k: s[k] for k in ("country_code", "country", "city", "asn", "asn_org") if s.get(k)},
             }
             for s in alerts
         ],

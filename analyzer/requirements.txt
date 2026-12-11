@@ -1,2 +1,3 @@
 scikit-learn>=1.4
 numpy>=1.26
+maxminddb>=2.5          # only used with --geoip / --geoip-asn

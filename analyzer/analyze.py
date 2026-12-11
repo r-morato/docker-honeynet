@@ -19,12 +19,18 @@ from src.parser import load_sessions
 from src.classifier import analyze
 from src.report import generate_html_report
 from src.alerts import send_alerts, validate_url
+from src.geoip import GeoIPError, enrich
 
 
 def main():
     ap = argparse.ArgumentParser(description="Analyze Cowrie honeypot logs and generate an HTML intel report.")
     ap.add_argument("--log", required=True, help="Path to a Cowrie JSON Lines log file.")
     ap.add_argument("--out", default="output/report.html", help="Path to write the HTML report to.")
+    geo = ap.add_argument_group("GeoIP (optional, offline)")
+    geo.add_argument("--geoip", metavar="MMDB",
+                     help="GeoLite2 Country or City database: adds the source country (and city) to the report and alerts.")
+    geo.add_argument("--geoip-asn", metavar="MMDB",
+                     help="GeoLite2 ASN database: adds the network/hosting provider of each source IP.")
     alert = ap.add_argument_group("alerting (optional)")
     alert.add_argument("--alert-webhook", default=os.environ.get("HONEYPOT_WEBHOOK_URL"),
                        help="POST new high-severity sessions to this webhook (Slack, Discord, ntfy or any JSON "
@@ -58,6 +64,14 @@ def main():
     if not sessions:
         print("error: no sessions parsed — is this a valid Cowrie JSONL log?", file=sys.stderr)
         sys.exit(1)
+
+    if args.geoip or args.geoip_asn:
+        try:
+            located = enrich(sessions, country_db=args.geoip, asn_db=args.geoip_asn)
+        except GeoIPError as e:
+            print(f"error: GeoIP: {e}", file=sys.stderr)
+            sys.exit(1)
+        print(f"[*] GeoIP: located {located} public source IP(s).")
 
     print("[*] Tagging attack categories, clustering campaigns, scoring anomalies ...")
     sessions, clusters = analyze(sessions)
