@@ -63,7 +63,7 @@ It can also alert you: run it from cron with a webhook (Slack, Discord, ntfy or 
 ## Ideas I haven't gotten to
 
 - Ship logs off the VM with Filebeat or Fluentd
-- GeoIP / reverse-DNS enrichment on source IPs
+- Reverse-DNS enrichment on source IPs
 - Auto-block repeat offenders upstream of the honeypot
 
 ## License
